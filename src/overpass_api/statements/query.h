@@ -81,7 +81,7 @@ class Query_Statement : public Output_Statement
 
     static Generic_Statement_Maker< Query_Statement > statement_maker;
 
-    static bool area_query_exists() { return area_query_exists_; }
+    static bool area_query_exists() { return area_query_ref_counter_ > 0; }
 
     static std::string to_string(int type)
     {
@@ -163,7 +163,7 @@ class Query_Statement : public Output_Statement
     std::vector< Statement* > substatements;
     Bbox_Query_Statement* global_bbox_statement;
 
-    static bool area_query_exists_;
+    static int area_query_ref_counter_;
 
     void get_elements_by_id_from_db
         (std::map< Uint31_Index, std::vector< Area_Skeleton > >& elements,

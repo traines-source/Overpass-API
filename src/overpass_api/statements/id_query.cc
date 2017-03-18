@@ -27,7 +27,7 @@
 #include <sstream>
 
 
-bool Id_Query_Statement::area_query_exists_ = false;
+int Id_Query_Statement::area_query_ref_counter_ = 0;
 
 
 Id_Query_Statement::Statement_Maker Id_Query_Statement::statement_maker;
@@ -267,7 +267,7 @@ Id_Query_Statement::Id_Query_Statement
   else if (attributes["type"] == "area")
   {
     type = Statement::AREA;
-    area_query_exists_ = true;
+    ++area_query_ref_counter_;
   }
   else if (attributes["type"].empty())
     type = 0;
@@ -422,6 +422,9 @@ Id_Query_Statement::~Id_Query_Statement()
   for (std::vector< Query_Constraint* >::const_iterator it = constraints.begin();
       it != constraints.end(); ++it)
     delete *it;
+
+  if (type == Statement::AREA && area_query_ref_counter_ > 0)
+    --area_query_ref_counter_;
 }
 
 
