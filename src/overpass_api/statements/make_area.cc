@@ -340,7 +340,7 @@ void Make_Area_Statement::execute(Resource_Manager& rman)
       tag_it(items_db.range_begin(ranges));
   for (; !(tag_it == items_db.range_end()); ++tag_it)
   {
-    if (tag_it.object().val() == pivot_id)
+    if (tag_it.handle().id() == pivot_id)
       new_tags.push_back(std::make_pair(tag_it.index().key, tag_it.index().value));
   }
 
