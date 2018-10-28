@@ -232,8 +232,9 @@ void collect_tags
   while ((!(tag_it == items_db.range_end())) &&
       (((tag_it.index().index) & 0x7fffff00) == coarse_index))
   {
-    if ((monobound_binary_search(ids, tag_it.object())))
-      tags_by_id[tag_it.object()].push_back
+    Id_Type current(tag_it.handle().id());     // avoid creating a new object instance via object()
+    if ((monobound_binary_search(ids, current)))
+      tags_by_id[current].push_back
           (std::make_pair(tag_it.index().key, tag_it.index().value));
     ++tag_it;
   }
@@ -255,10 +256,11 @@ void collect_tags_framed
   while ((!(tag_it == items_db.range_end())) &&
       (((tag_it.index().index) & 0x7fffff00) == coarse_index))
   {
-    if (!(tag_it.object() < lower_id_bound) &&
-      (tag_it.object() < upper_id_bound) &&
-      (monobound_binary_search(ids_by_coarse[coarse_index], tag_it.object())))
-      tags_by_id[tag_it.object()].push_back
+    Id_Type current(tag_it.handle().id());     // avoid creating a new object instance via object()
+    if (!(current < lower_id_bound) &&
+      (current < upper_id_bound) &&
+      (monobound_binary_search(ids_by_coarse[coarse_index], current)))
+      tags_by_id[current].push_back
           (std::make_pair(tag_it.index().key, tag_it.index().value));
     ++tag_it;
   }
