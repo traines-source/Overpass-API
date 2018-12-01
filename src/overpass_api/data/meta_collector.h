@@ -23,6 +23,9 @@
 #include <set>
 #include <vector>
 
+#include <algorithm>
+#include <vector>
+
 #include "../../template_db/block_backend.h"
 #include "../../template_db/random_file.h"
 #include "../../template_db/transaction.h"
@@ -67,9 +70,10 @@ private:
       ::Range_Iterator* range_it;
   Index* current_index;
   Index* last_index;
-  std::set< OSM_Element_Metadata_Skeleton< Id_Type > > current_objects;
+  std::vector< OSM_Element_Metadata_Skeleton< Id_Type > > current_objects;
 
   void update_current_objects(const Index&);
+  void sort_current_objects();
 };
 
 
@@ -162,7 +166,7 @@ void Meta_Collector< Index, Id_Type >::reset()
       current_index = new Index(db_it->index());
     while (!(*db_it == meta_db->discrete_end()) && (*current_index == db_it->index()))
     {
-      current_objects.insert(db_it->object());
+      current_objects.push_back(db_it->object());
       ++(*db_it);
     }
   }
@@ -175,10 +179,23 @@ void Meta_Collector< Index, Id_Type >::reset()
       current_index = new Index(range_it->index());
     while (!(*range_it == meta_db->range_end()) && (*current_index == range_it->index()))
     {
-      current_objects.insert(range_it->object());
+      current_objects.push_back(range_it->object());
       ++(*range_it);
     }
   }
+  sort_current_objects();
+}
+
+
+template< typename Index, typename Id_Type >
+void Meta_Collector< Index, Id_Type >::sort_current_objects()
+{
+  // Emulate the former std::set: sorted, and of equivalent elements only the first inserted one is kept
+  if (!std::is_sorted(current_objects.begin(), current_objects.end()))
+    std::stable_sort(current_objects.begin(), current_objects.end());
+  current_objects.erase(std::unique(current_objects.begin(), current_objects.end(),
+      [](const OSM_Element_Metadata_Skeleton< Id_Type >& lhs, const OSM_Element_Metadata_Skeleton< Id_Type >& rhs)
+      { return !(lhs < rhs) && !(rhs < lhs); }), current_objects.end());
 }
 
 
@@ -197,7 +214,7 @@ void Meta_Collector< Index, Id_Type >::update_current_objects(const Index& index
       *current_index = db_it->index();
     while (!(*db_it == meta_db->discrete_end()) && (*current_index == db_it->index()))
     {
-      current_objects.insert(db_it->object());
+      current_objects.push_back(db_it->object());
       ++(*db_it);
     }
   }
@@ -209,10 +226,11 @@ void Meta_Collector< Index, Id_Type >::update_current_objects(const Index& index
       *current_index = range_it->index();
     while (!(*range_it == meta_db->range_end()) && (*current_index == range_it->index()))
     {
-      current_objects.insert(range_it->object());
+      current_objects.push_back(range_it->object());
       ++(*range_it);
     }
   }
+  sort_current_objects();
 }
 
 
@@ -228,8 +246,9 @@ const OSM_Element_Metadata_Skeleton< Id_Type >* Meta_Collector< Index, Id_Type >
   if (current_index && *current_index < index)
     update_current_objects(index);
 
-  typename std::set< OSM_Element_Metadata_Skeleton< Id_Type > >::iterator it
-      = current_objects.lower_bound(OSM_Element_Metadata_Skeleton< Id_Type >(ref));
+  typename std::vector< OSM_Element_Metadata_Skeleton< Id_Type > >::iterator it
+      = std::lower_bound(current_objects.begin(), current_objects.end(),
+          OSM_Element_Metadata_Skeleton< Id_Type >(ref));
   if (it != current_objects.end() && it->ref == ref)
     return &*it;
   else
@@ -249,8 +268,9 @@ const OSM_Element_Metadata_Skeleton< Id_Type >* Meta_Collector< Index, Id_Type >
   if (current_index && *current_index < index)
     update_current_objects(index);
 
-  typename std::set< OSM_Element_Metadata_Skeleton< Id_Type > >::iterator it
-      = current_objects.lower_bound(OSM_Element_Metadata_Skeleton< Id_Type >(ref, timestamp));
+  typename std::vector< OSM_Element_Metadata_Skeleton< Id_Type > >::iterator it
+      = std::lower_bound(current_objects.begin(), current_objects.end(),
+          OSM_Element_Metadata_Skeleton< Id_Type >(ref, timestamp));
   if (it == current_objects.begin())
     return 0;
   --it;
