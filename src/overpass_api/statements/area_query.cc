@@ -750,36 +750,30 @@ inline int longitude_a_intersects_inner
 
 int intersects_inner(const Area_Block& string_a, const Area_Block& string_b)
 {
-  std::vector< std::pair< uint32, uint32 > > coords_a;
-  for (std::vector< uint64 >::const_iterator it = string_a.coors.begin(); it != string_a.coors.end(); ++it)
-    coords_a.push_back(std::make_pair(::ilat(uint32((*it>>32)&0xff), uint32(*it & 0xffffffffull)),
-				 ::ilon(uint32((*it>>32)&0xff), uint32(*it & 0xffffffffull))));
-
-  std::vector< std::pair< uint32, uint32 > > coords_b;
-  for (std::vector< uint64 >::const_iterator it = string_b.coors.begin(); it != string_b.coors.end(); ++it)
-    coords_b.push_back(std::make_pair(::ilat(uint32((*it>>32)&0xff), uint32(*it & 0xffffffffull)),
-				 ::ilon(uint32((*it>>32)&0xff), uint32(*it & 0xffffffffull))));
+  // Longitudes are deliberately processed as uint32 values, as before the coordinates were cached.
+  const std::vector< std::pair< uint32, int32 > >& coords_a = string_a.get_ilat_ilon_pairs();
+  const std::vector< std::pair< uint32, int32 > >& coords_b = string_b.get_ilat_ilon_pairs();
 
   for (std::vector< std::pair< uint32, uint32 > >::size_type i = 0; i < coords_a.size()-1; ++i)
   {
-    if (coords_a[i].second < coords_a[i+1].second)
+    if (uint32(coords_a[i].second) < uint32(coords_a[i+1].second))
     {
       for (std::vector< std::pair< uint32, uint32 > >::size_type j = 0; j < coords_b.size()-1; ++j)
       {
 	int result = ordered_a_intersects_inner
-	    (coords_a[i].first, coords_a[i].second, coords_a[i+1].first, coords_a[i+1].second,
-	     coords_b[j].first, coords_b[j].second, coords_b[j+1].first, coords_b[j+1].second);
+	    (coords_a[i].first, uint32(coords_a[i].second), coords_a[i+1].first, uint32(coords_a[i+1].second),
+	     coords_b[j].first, uint32(coords_b[j].second), coords_b[j+1].first, uint32(coords_b[j+1].second));
         if (result)
 	  return result;
       }
     }
-    else if (coords_a[i+1].second < coords_a[i].second)
+    else if (uint32(coords_a[i+1].second) < uint32(coords_a[i].second))
     {
       for (std::vector< std::pair< uint32, uint32 > >::size_type j = 0; j < coords_b.size()-1; ++j)
       {
 	int result = ordered_a_intersects_inner
-	    (coords_a[i+1].first, coords_a[i+1].second, coords_a[i].first, coords_a[i].second,
-	     coords_b[j].first, coords_b[j].second, coords_b[j+1].first, coords_b[j+1].second);
+	    (coords_a[i+1].first, uint32(coords_a[i+1].second), coords_a[i].first, uint32(coords_a[i].second),
+	     coords_b[j].first, uint32(coords_b[j].second), coords_b[j+1].first, uint32(coords_b[j+1].second));
         if (result)
           return result;
       }
@@ -788,8 +782,8 @@ int intersects_inner(const Area_Block& string_a, const Area_Block& string_b)
       for (std::vector< std::pair< uint32, uint32 > >::size_type j = 0; j < coords_b.size()-1; ++j)
       {
 	int result = longitude_a_intersects_inner
-	    (coords_a[i].first, coords_a[i].second, coords_a[i+1].first,
-	     coords_b[j].first, coords_b[j].second, coords_b[j+1].first, coords_b[j+1].second);
+	    (coords_a[i].first, uint32(coords_a[i].second), coords_a[i+1].first,
+	     coords_b[j].first, uint32(coords_b[j].second), coords_b[j+1].first, uint32(coords_b[j+1].second));
         if (result)
           return result;
       }
@@ -798,20 +792,17 @@ int intersects_inner(const Area_Block& string_a, const Area_Block& string_b)
   return 0;
 }
 
-
 void has_inner_points(const Area_Block& string_a, const Area_Block& string_b, int& inside)
 {
-  std::vector< std::pair< uint32, uint32 > > coords_a;
-  for (std::vector< uint64 >::const_iterator it = string_a.coors.begin(); it != string_a.coors.end(); ++it)
-    coords_a.push_back(std::make_pair(::ilat(uint32((*it>>32)&0xff), uint32(*it & 0xffffffffull)),
-                                 ::ilon(uint32((*it>>32)&0xff), uint32(*it & 0xffffffffull))));
+  // Longitudes are deliberately processed as uint32 values, as before the coordinates were cached.
+  const std::vector< std::pair< uint32, int32 > >& coords_a = string_a.get_ilat_ilon_pairs();
 
   // Check additionally the middle of the segment to also get segments
   // that run through the area
   for (std::vector< std::pair< uint32, uint32 > >::size_type i = 0; i < coords_a.size()-1; ++i)
   {
     uint32 ilat = (coords_a[i].first + coords_a[i+1].first)/2;
-    uint32 ilon = (coords_a[i].second + coords_a[i+1].second)/2 + 0x80000000u;
+    uint32 ilon = (uint32(coords_a[i].second) + uint32(coords_a[i+1].second))/2 + 0x80000000u;
     int check = Coord_Query_Statement::check_area_block(0, string_b, ilat, ilon);
     if (check & Coord_Query_Statement::HIT)
       inside = check;
