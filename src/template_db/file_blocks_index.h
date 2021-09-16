@@ -199,7 +199,7 @@ public:
   bool writeable() const { return false; }
   const std::string& file_name_extension() const { return file_name_extension_; }
 
-  virtual std::string get_data_file_name() const { return data_file_name; }
+  virtual const std::string& get_data_file_name() const { return data_file_name; }
   virtual uint64 get_block_size() const { return params.block_size_; }
   virtual uint32 get_compression_factor() const { return params.compression_factor; }
   virtual uint32 get_compression_method() const { return params.compression_method; }
@@ -241,7 +241,7 @@ public:
   bool writeable() const { return true; }
   const std::string& file_name_extension() const { return file_name_extension_; }
 
-  virtual std::string get_data_file_name() const { return data_file_name; }
+  virtual const std::string& get_data_file_name() const { return data_file_name; }
   virtual uint64 get_block_size() const { return params.block_size_; }
   virtual uint32 get_compression_factor() const { return params.compression_factor; }
   virtual uint32 get_compression_method() const { return params.compression_method; }
