@@ -74,6 +74,12 @@ private:
 
   void update_current_objects(const Index&);
   void sort_current_objects();
+
+  // Lazy sorting: if only a few elements are requested per index, a linear search is cheaper
+  // than sorting current_objects and using binary search.
+  bool objects_sorted = false;
+  uint32 remaining_linear_reads = 0;
+  static const uint32 MAX_LINEAR_READS = 10;
 };
 
 
@@ -183,7 +189,8 @@ void Meta_Collector< Index, Id_Type >::reset()
       ++(*range_it);
     }
   }
-  sort_current_objects();
+  objects_sorted = false;
+  remaining_linear_reads = MAX_LINEAR_READS;
 }
 
 
@@ -196,6 +203,7 @@ void Meta_Collector< Index, Id_Type >::sort_current_objects()
   current_objects.erase(std::unique(current_objects.begin(), current_objects.end(),
       [](const OSM_Element_Metadata_Skeleton< Id_Type >& lhs, const OSM_Element_Metadata_Skeleton< Id_Type >& rhs)
       { return !(lhs < rhs) && !(rhs < lhs); }), current_objects.end());
+  objects_sorted = true;
 }
 
 
@@ -230,7 +238,8 @@ void Meta_Collector< Index, Id_Type >::update_current_objects(const Index& index
       ++(*range_it);
     }
   }
-  sort_current_objects();
+  objects_sorted = false;
+  remaining_linear_reads = MAX_LINEAR_READS;
 }
 
 
@@ -245,6 +254,24 @@ const OSM_Element_Metadata_Skeleton< Id_Type >* Meta_Collector< Index, Id_Type >
     reset();
   if (current_index && *current_index < index)
     update_current_objects(index);
+
+  if (!objects_sorted && remaining_linear_reads == 0)
+    sort_current_objects();
+
+  if (!objects_sorted)
+  {
+    --remaining_linear_reads;
+    // Same result as lower_bound on the sorted container: the entry with the lowest timestamp,
+    // and among equivalent entries the first one inserted
+    const OSM_Element_Metadata_Skeleton< Id_Type >* result = 0;
+    for (typename std::vector< OSM_Element_Metadata_Skeleton< Id_Type > >::const_iterator
+        it = current_objects.begin(); it != current_objects.end(); ++it)
+    {
+      if (it->ref == ref && (!result || *it < *result))
+        result = &*it;
+    }
+    return result;
+  }
 
   typename std::vector< OSM_Element_Metadata_Skeleton< Id_Type > >::iterator it
       = std::lower_bound(current_objects.begin(), current_objects.end(),
@@ -267,6 +294,9 @@ const OSM_Element_Metadata_Skeleton< Id_Type >* Meta_Collector< Index, Id_Type >
     reset();
   if (current_index && *current_index < index)
     update_current_objects(index);
+
+  if (!objects_sorted)
+    sort_current_objects();
 
   typename std::vector< OSM_Element_Metadata_Skeleton< Id_Type > >::iterator it
       = std::lower_bound(current_objects.begin(), current_objects.end(),
