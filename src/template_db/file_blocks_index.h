@@ -706,8 +706,7 @@ std::vector< bool > get_data_index_footprint(
   for (typename std::vector< std::pair< uint32, uint32 > >::const_iterator
       it = void_blocks.begin(); it != void_blocks.end(); ++it)
   {
-    for (uint32 i = 0; i < it->first; ++i)
-      result[it->second + i] = false;
+    std::fill(result.begin() + it->second, result.begin() + (it->second + it->first), false);
   }
   return result;
 }
