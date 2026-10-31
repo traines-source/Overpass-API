@@ -19,6 +19,11 @@
 #ifndef DE__OSM3S___OVERPASS_API__DATA__ABSTRACT_PROCESSING_H
 #define DE__OSM3S___OVERPASS_API__DATA__ABSTRACT_PROCESSING_H
 
+#include <algorithm>
+#include <cstdint>
+#include <type_traits>
+#include <vector>
+
 #include "../core/datatypes.h"
 #include "../statements/statement.h"
 #include "filenames.h"
@@ -107,19 +112,210 @@ public:
 
 //-----------------------------------------------------------------------------
 
+/* Set of ids: per chunk of 2^L ids either a sorted vector of the lower bits
+ * or, once the chunk is densely populated, a bitmap. */
+template <typename T, unsigned int L = 25>
+class IdSetHybrid {
+  static_assert(std::is_unsigned<T>::value, "Needs unsigned type");
+  static_assert(sizeof(T) >= 4, "Needs at least 32bit type");
+
+  constexpr static const std::size_t chunk_bits = L;
+  constexpr static const std::size_t chunk_size = 1 << (chunk_bits - 6);  // number of 64bit words in chunk
+  constexpr static const std::size_t max_vector_elem_count = (1UL << (chunk_bits - 5UL));
+
+  std::vector<std::vector<uint64_t>>   m_data_bitmap;
+  std::vector<std::vector<uint32_t>>   m_data_vector;
+  std::vector<bool> m_data_use_bitmap;
+  std::size_t m_cid_size = 0;
+
+  T m_size = 0;  // number of additions (may include duplicates)
+
+  static std::size_t chunk_id(T id) noexcept { return id >> chunk_bits; }
+
+  static uint64_t lower(T id) noexcept {
+    return (id & ((1UL << chunk_bits) - 1UL));
+  }
+
+  static uint64_t lower_l(T id) noexcept {
+    return (lower(id) & ((1UL << 6UL) - 1UL));
+  }
+
+  static uint64_t bitmask(T id) noexcept {
+    return (1UL << lower_l(id));
+  }
+
+  static uint64_t offset(T id) noexcept {
+      return (lower(id) >> 6UL);
+  }
+
+
+  uint64_t get_cid(T id) {
+    const auto cid = chunk_id(id);
+    if (cid >= m_cid_size) {
+      m_data_bitmap.resize(cid + 1);
+      m_data_use_bitmap.resize(cid + 1);
+      m_data_vector.resize(cid + 1);
+      m_cid_size = cid + 1;
+    }
+    return cid;
+  }
+
+  uint64_t& get_element(T id) {
+    const auto cid = chunk_id(id);
+    auto& chunk = m_data_bitmap[cid];
+    if (chunk.empty()) {
+       chunk.resize(chunk_size);
+    }
+    return chunk[offset(id)];
+  }
+
+  void check_vector_to_bitmap_migration(uint64_t cid) {
+    if (m_data_vector[cid].size() == max_vector_elem_count) {
+      // migrate to bitmap
+      auto& chunk = m_data_bitmap[cid];
+      if (chunk.empty())
+        chunk.resize(chunk_size);
+
+      for (const auto& e : m_data_vector[cid]) {
+         chunk[offset(e)] |= bitmask(e);
+      }
+
+      m_data_use_bitmap[cid] = true;
+      std::vector<uint32_t>().swap(m_data_vector[cid]);
+    }
+  }
+
+ public:
+  IdSetHybrid() = default;
+
+  /**
+   * Add the given Id to the set.
+   *
+   * @param id The Id to set.
+   */
+  void set(T id) {
+    auto cid = get_cid(id);
+
+    if (m_data_use_bitmap[cid]) {
+      auto& element = get_element(id);
+      element |= bitmask(id);
+      ++m_size;
+      return;
+    }
+
+    m_data_vector[cid].push_back(lower(id));
+    ++m_size;
+
+    // Migrate from vector to bitmap if threshold value was reached
+    check_vector_to_bitmap_migration(cid);
+  }
+
+  /**
+   * Is the Id in the set?
+   *
+   * @param id The Id to check.
+   */
+  bool get(T id) const noexcept {
+    auto cid = chunk_id(id);
+
+    if (cid >= m_cid_size) {
+      return false;
+    }
+
+    // Use bitmap or vector for lookup?
+    if (m_data_use_bitmap[cid]) {
+
+      if (m_data_bitmap[cid].empty()) {
+        return false;
+      }
+      auto p = lower_l(id);
+      auto word = m_data_bitmap[cid][offset(id)];
+      return (word >> p) & 1UL;
+    }
+
+    auto& v = m_data_vector[cid];
+
+    if (v.empty())
+      return false;
+
+    auto lower_half = lower(id);
+
+    // check if we're outside vector min/max values
+    if (lower_half < v[0] || v[v.size()-1] < lower_half)
+      return false;
+
+    //otherwise binary search
+    return std::binary_search(v.begin(), v.end(), (uint32_t)lower_half);
+  }
+
+  /**
+   * Sort the internal vector and remove duplicates. Call this
+   * before using get()
+   */
+  void sort_unique() {
+    for (auto& v : m_data_vector) {
+      if (v.empty())
+        continue;
+
+      if (!std::is_sorted(v.begin(), v.end())) {
+        std::sort(v.begin(), v.end());
+      }
+      v.erase(std::unique(v.begin(), v.end()), v.end());
+    }
+  }
+
+  /**
+   * Is the set empty?
+   */
+  bool empty() const noexcept { return m_size == 0; }
+
+  T size() const noexcept { return m_size; }
+
+  void clear() {
+    std::vector<std::vector<uint64_t>>().swap(m_data_bitmap);
+    std::vector<std::vector<uint32_t>>().swap(m_data_vector);
+    std::vector<bool>().swap(m_data_use_bitmap);
+    m_size = 0;
+    m_cid_size = 0;
+  }
+};
+
+
+//-----------------------------------------------------------------------------
+
 template < class Object >
 class Id_Predicate
 {
 public:
-  Id_Predicate(const std::vector< typename Object::Id_Type >& ids_)
-    : ids(ids_) {}
-  bool match(const Object& obj) const { return std::binary_search(ids.begin(), ids.end(), obj.id); }
-  bool match(const Handle< Object >& h) const { return std::binary_search(ids.begin(), ids.end(), h.id()); }
-  bool match(const Handle< Attic< Object > >& h) const { return std::binary_search(ids.begin(), ids.end(), h.id()); }
-  bool possible() const { return !ids.empty(); }
+  Id_Predicate(const std::vector< typename Object::Id_Type >& ids_) : unsorted_ids(0)
+  {
+    // Binary search on an unsorted vector may miss elements. To keep exactly the same results
+    // in that case, unsorted input is still searched like before.
+    if (!std::is_sorted(ids_.begin(), ids_.end()))
+    {
+      unsorted_ids = &ids_;
+      return;
+    }
+
+    for (const auto & id : ids_)
+      ids_hybrid.set(id.val());
+    ids_hybrid.sort_unique();
+  }
+  bool match(const Object& obj) const { return contains(obj.id); }
+  bool match(const Handle< Object >& h) const { return contains(h.id()); }
+  bool match(const Handle< Attic< Object > >& h) const { return contains(h.id()); }
+  bool possible() const { return unsorted_ids ? !unsorted_ids->empty() : !ids_hybrid.empty(); }
 
 private:
-  const std::vector< typename Object::Id_Type >& ids;
+  IdSetHybrid< typename Object::Id_Type::Id_Type > ids_hybrid;
+  const std::vector< typename Object::Id_Type >* unsorted_ids;
+
+  bool contains(const typename Object::Id_Type& id) const
+  {
+    if (unsorted_ids)
+      return std::binary_search(unsorted_ids->begin(), unsorted_ids->end(), id);
+    return ids_hybrid.get(id.val());
+  }
 };
 
 //-----------------------------------------------------------------------------
