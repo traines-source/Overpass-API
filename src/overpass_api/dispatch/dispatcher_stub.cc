@@ -158,7 +158,8 @@ bool hash_is_blacklisted(uint64_t hash, const std::string& db_dir)
 
 Dispatcher_Stub::Dispatcher_Stub
     (std::string db_dir_, Error_Output* error_output_, const std::string& xml_raw,
-     int area_level, uint32 max_allowed_time, uint64 max_allowed_space, Parsed_Query& global_settings)
+     int area_level, uint32 max_allowed_time, uint64 max_allowed_space, Parsed_Query& global_settings,
+     Index_Cache* osm_base_index_cache, Index_Cache* area_index_cache)
     : db_dir(db_dir_), error_output(error_output_),
       dispatcher_client(0), area_dispatcher_client(0),
       transaction(0), area_transaction(0), rman(0),
@@ -214,7 +215,9 @@ Dispatcher_Stub::Dispatcher_Stub
       client_logger.annotated_log(out.str());
       throw;
     }
-    transaction = new Nonsynced_Transaction(Access_Mode::readonly, false, dispatcher_client->get_db_dir(), "");
+    // All indexes must be read before read_idx_finished(), see Index_Cache
+    transaction = new Nonsynced_Transaction(
+        Access_Mode::readonly, false, dispatcher_client->get_db_dir(), "", osm_base_index_cache);
 
     for (auto i : osm_base_settings().bin_idxs())
       transaction->data_index(i);
@@ -274,7 +277,7 @@ Dispatcher_Stub::Dispatcher_Stub
           throw;
         }
         area_transaction = new Nonsynced_Transaction(
-            Access_Mode::readonly, false, area_dispatcher_client->get_db_dir(), "");
+            Access_Mode::readonly, false, area_dispatcher_client->get_db_dir(), "", area_index_cache);
         {
           std::ifstream version((area_dispatcher_client->get_db_dir() +
               "area_version").c_str());

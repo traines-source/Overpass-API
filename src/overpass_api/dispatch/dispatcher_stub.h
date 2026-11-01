@@ -49,9 +49,12 @@ public:
   // Opens the connection to the database, sets db_dir accordingly
   // and registers the process. error_output_ must remain valid over the
   // entire lifetime of this object.
+  // A process serving several requests can pass index caches for the osm base and the area database.
+  // They are only used for reading transactions synchronized by the dispatcher.
   Dispatcher_Stub(
       std::string db_dir_, Error_Output* error_output_, const std::string& xml_raw, int area_level,
-      uint32 max_allowed_time, uint64 max_allowed_space, Parsed_Query& global_settings_);
+      uint32 max_allowed_time, uint64 max_allowed_space, Parsed_Query& global_settings_,
+      Index_Cache* osm_base_index_cache = 0, Index_Cache* area_index_cache = 0);
 
   // Called once per minute from the resource manager
   virtual void ping() const;

@@ -82,7 +82,8 @@ bool origin_is_blacklisted(const std::string& db_dir, const std::string& origin)
 // Returns 0 if the process can serve further requests, otherwise an error has happened
 // that may have left the process in a bad state. Timeouts and exceeded memory limits of a query
 // are regular outcomes and are detected at defined points, so they are no reason to end the process.
-int handle_request(const std::function< void() >& finished_processing)
+int handle_request(const std::function< void() >& finished_processing,
+    Index_Cache* osm_base_index_cache, Index_Cache* area_index_cache)
 {
   Parsed_Query global_settings;
   Web_Output error_output(Error_Output::ASSISTING);
@@ -134,7 +135,8 @@ int handle_request(const std::function< void() >& finished_processing)
       int area_level = determine_area_level(&error_output, 0);
       Dispatcher_Stub dispatcher(
           "", &error_output, global_settings.get_input_params().find("data")->second,
-          area_level, max_allowed_time, max_allowed_space, global_settings);
+          area_level, max_allowed_time, max_allowed_space, global_settings,
+          osm_base_index_cache, area_index_cache);
       db_dir = dispatcher.get_db_dir();
       
       if (origin_is_blacklisted(db_dir, from_cgi.origin))
@@ -294,6 +296,10 @@ int fastcgi_main()
   const time_t start_time = time(0);
   int request_counter = 0;
 
+  // The indexes are kept between requests as long as the index files are unchanged
+  Index_Cache osm_base_index_cache;
+  Index_Cache area_index_cache;
+
   char** process_environment = environ;
   std::streambuf* cin_streambuf = std::cin.rdbuf();
   std::streambuf* cout_streambuf = std::cout.rdbuf();
@@ -336,7 +342,7 @@ int fastcgi_main()
       FCGX_Finish_r(&request);
     };
 
-    int ret = handle_request(finish_request);
+    int ret = handle_request(finish_request, &osm_base_index_cache, &area_index_cache);
     finish_request();
     environ = process_environment;
 
@@ -368,6 +374,6 @@ int main(int argc, char *argv[])
 #endif
 
   // A CGI process serves exactly one request
-  handle_request([]() {});
+  handle_request([]() {}, 0, 0);
   return 0;
 }
