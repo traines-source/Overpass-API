@@ -779,8 +779,12 @@ bool intersect(const Prepared_Segment& segment_a,
   std::array< double, 3 > asum = sum(segment_a.first_cartesian, segment_a.second_cartesian);
   std::array< double, 3 > bsum = sum(segment_b.first_cartesian, segment_b.second_cartesian);
 
-  return (std::abs(scalar_prod(asum, intersection_pt)) >= scalar_prod(asum, segment_a.first_cartesian)
-      && std::abs(scalar_prod(bsum, intersection_pt)) >= scalar_prod(bsum, segment_b.first_cartesian));
+  // intersection_pt or its antipode must be on both segments
+  double a_pos = scalar_prod(asum, intersection_pt);
+  double b_pos = scalar_prod(bsum, intersection_pt);
+  double a_limit = scalar_prod(asum, segment_a.first_cartesian);
+  double b_limit = scalar_prod(bsum, segment_b.first_cartesian);
+  return (a_pos >= a_limit && b_pos >= b_limit) || (-a_pos >= a_limit && -b_pos >= b_limit);
 }
 
 
@@ -800,8 +804,12 @@ bool intersect(double alat1, double alon1, double alat2, double alon2,
   std::array< double, 3 > asum = sum(a1, a2);
   std::array< double, 3 > bsum = sum(b1, b2);
 
-  return (std::abs(scalar_prod(asum, intersection_pt)) >= scalar_prod(asum, a1)
-      && std::abs(scalar_prod(bsum, intersection_pt)) >= scalar_prod(bsum, b1));
+  // intersection_pt or its antipode must be on both segments
+  double a_pos = scalar_prod(asum, intersection_pt);
+  double b_pos = scalar_prod(bsum, intersection_pt);
+  double a_limit = scalar_prod(asum, a1);
+  double b_limit = scalar_prod(bsum, b1);
+  return (a_pos >= a_limit && b_pos >= b_limit) || (-a_pos >= a_limit && -b_pos >= b_limit);
 }
 
 
