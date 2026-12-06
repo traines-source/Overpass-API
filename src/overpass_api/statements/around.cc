@@ -132,8 +132,24 @@ Prepared_BBox::Prepared_BBox()
 
 inline void Prepared_BBox::merge(Prepared_BBox & bbox)
 {
+  if (!(bbox.min_lat <= bbox.max_lat))
+    return;
+  if (!(min_lat <= max_lat))
+  {
+    *this = bbox;
+    return;
+  }
+
   min_lat = std::min(min_lat, bbox.min_lat);
   max_lat = std::max(max_lat, bbox.max_lat);
+
+  // crossing date line
+  if (!(min_lon <= max_lon && bbox.min_lon <= bbox.max_lon))
+  {
+    min_lon = -180.0;
+    max_lon = 180.0;
+    return;
+  }
   min_lon = std::min(min_lon, bbox.min_lon);
   max_lon = std::max(max_lon, bbox.max_lon);
 }
@@ -184,47 +200,18 @@ inline Prepared_BBox lat_lon_bbox(double lat, double lon)
   return bbox;
 }
 
-inline Prepared_BBox lat_lon_bbox(double lat1, double lon1, double lat2, double lon2)
-{
-  Prepared_BBox bbox_result = ::lat_lon_bbox(lat1, lon1);
-  Prepared_BBox bbox_second = ::lat_lon_bbox(lat2, lon2);
-  bbox_result.merge(bbox_second);
-  return bbox_result;
-}
-
-inline Prepared_BBox way_geometry_bbox(const std::vector< Quad_Coord >& way_geometry)
-{
-  Prepared_BBox bbox;
-  std::vector< Quad_Coord >::const_iterator nit = way_geometry.begin();
-  if (nit == way_geometry.end())
-    return bbox;
-
-  for (std::vector< Quad_Coord >::const_iterator it = way_geometry.begin(); it != way_geometry.end(); ++it)
-  {
-    double lat(::lat(it->ll_upper, it->ll_lower));
-    double lon(::lon(it->ll_upper, it->ll_lower));
-    Prepared_BBox bbox_node = lat_lon_bbox(lat, lon);
-    bbox.merge(bbox_node);
-  }
-  return bbox;
-}
-
 inline Prepared_BBox calc_distance_bbox(double lat, double lon, double dist)
 {
 // see: http://janmatuschek.de/LatitudeLongitudeBoundingCoordinates
 
   Prepared_BBox bbox;
 
-  if (dist == 0)
-  {
-    bbox.min_lat = bbox.max_lat = lat;
-    bbox.min_lon = bbox.max_lon = lon;
-    return bbox;
-  }
-
   double min_lon_rad, max_lon_rad;
 
-  double dist_rad = dist / (10.0 * 1000.0 * 1000.0 / acos(0));
+  // margin for rounding errors
+  double dist_rad = dist / (10.0 * 1000.0 * 1000.0 / acos(0)) + 1e-7;
+  if (!(dist_rad >= 0))
+    dist_rad = 4.0 * acos(0);
 
   double lat_rad = lat * acos(0) / 90.0;
   double lon_rad = lon * acos(0) / 90.0;
@@ -255,6 +242,96 @@ inline Prepared_BBox calc_distance_bbox(double lat, double lon, double dist)
   bbox.min_lon = min_lon_rad * 90.0 / acos(0);
   bbox.max_lon = max_lon_rad * 90.0 / acos(0);
   return bbox;
+}
+
+// is_inside() accepts points within sqrt(length^2 + radius^2) of both endpoints
+inline Prepared_BBox segment_bbox(double lat1, double lon1, double lat2, double lon2, double radius)
+{
+  double length = great_circle_dist(lat1, lon1, lat2, lon2);
+  double limit = sqrt(length*length + radius*radius);
+  Prepared_BBox bbox = calc_distance_bbox(lat1, lon1, limit);
+  Prepared_BBox bbox_second = calc_distance_bbox(lat2, lon2, limit);
+  // with a box crossing the date line, the other box alone is small enough
+  if (!(bbox.min_lon <= bbox.max_lon))
+    return bbox_second;
+  if (bbox_second.min_lon <= bbox_second.max_lon)
+  {
+    bbox.min_lat = std::max(bbox.min_lat, bbox_second.min_lat);
+    bbox.max_lat = std::min(bbox.max_lat, bbox_second.max_lat);
+    bbox.min_lon = std::max(bbox.min_lon, bbox_second.min_lon);
+    bbox.max_lon = std::min(bbox.max_lon, bbox_second.max_lon);
+  }
+  return bbox;
+}
+
+// an upper bound for great_circle_dist(), without trigonometry
+inline double length_bound(double lat1, double lon1, double lat2, double lon2)
+{
+  double delta_lon = std::abs(lon2 - lon1);
+  if (delta_lon > 180.0)
+    delta_lon = 360.0 - delta_lon;
+  return (std::abs(lat2 - lat1) + delta_lon) * (10.0 * 1000.0 * 1000.0 / 90.0);
+}
+
+// contains all points within dist of a point in bbox
+inline Prepared_BBox expand_bbox(const Prepared_BBox& bbox, double dist)
+{
+  Prepared_BBox result;
+  if (!(bbox.min_lat <= bbox.max_lat))
+    return result;
+
+  // margin for rounding errors
+  double dist_rad = dist / (10.0 * 1000.0 * 1000.0 / acos(0)) + 1e-7;
+  double dist_deg = dist_rad * 90.0 / acos(0);
+  result.min_lat = bbox.min_lat - dist_deg;
+  result.max_lat = bbox.max_lat + dist_deg;
+  result.min_lon = -180.0;
+  result.max_lon = 180.0;
+
+  if (result.min_lat <= -90.0 || result.max_lat >= 90.0 || !(bbox.min_lon <= bbox.max_lon))
+  {
+    result.min_lat = std::max(result.min_lat, -90.0);
+    result.max_lat = std::min(result.max_lat, 90.0);
+    return result;
+  }
+
+  double max_lat_rad = std::max(-result.min_lat, result.max_lat) * acos(0) / 90.0;
+  double sin_lon_delta = sin(dist_rad) / cos(max_lat_rad);
+  if (sin_lon_delta < 1.0)
+  {
+    double lon_delta = asin(sin_lon_delta) * 90.0 / acos(0);
+    if (bbox.min_lon - lon_delta >= -180.0 && bbox.max_lon + lon_delta <= 180.0)
+    {
+      result.min_lon = bbox.min_lon - lon_delta;
+      result.max_lon = bbox.max_lon + lon_delta;
+    }
+  }
+  return result;
+}
+
+// arc_bbox contains the way, radius_bbox everything is_inside() accepts for it
+inline void way_geometry_bboxes(const std::vector< Quad_Coord >& way_geometry, double radius,
+                                Prepared_BBox& arc_bbox, Prepared_BBox& radius_bbox)
+{
+  Prepared_BBox bbox;
+  double max_length = 0;
+  double prev_lat = 0;
+  double prev_lon = 0;
+  for (std::vector< Quad_Coord >::const_iterator nit = way_geometry.begin(); nit != way_geometry.end(); ++nit)
+  {
+    double lat(::lat(nit->ll_upper, nit->ll_lower));
+    double lon(::lon(nit->ll_upper, nit->ll_lower));
+    if (nit != way_geometry.begin())
+      max_length = std::max(max_length, length_bound(prev_lat, prev_lon, lat, lon));
+    bbox.min_lat = std::min(bbox.min_lat, lat);
+    bbox.max_lat = std::max(bbox.max_lat, lat);
+    bbox.min_lon = std::min(bbox.min_lon, lon);
+    bbox.max_lon = std::max(bbox.max_lon, lon);
+    prev_lat = lat;
+    prev_lon = lon;
+  }
+  arc_bbox = expand_bbox(bbox, max_length);
+  radius_bbox = expand_bbox(bbox, sqrt(max_length*max_length + radius*radius));
 }
 
 //-----------------------------------------------------------------------------
@@ -395,7 +472,9 @@ void filter_ways_expensive(const Around_Statement& around,
         iit != it->second.end(); ++iit)
     {
       const std::vector< Quad_Coord >& way_geometry = way_geometries.get_geometry(*iit);
-      if (around.matches_bboxes(::way_geometry_bbox(way_geometry)) &&
+      Prepared_BBox arc_bbox, radius_bbox;
+      ::way_geometry_bboxes(way_geometry, around.get_radius(), arc_bbox, radius_bbox);
+      if (around.matches_bboxes(arc_bbox, radius_bbox) &&
           around.is_inside(way_geometry))
 	local_into.push_back(*iit);
     }
@@ -443,7 +522,9 @@ void filter_relations_expensive(const Around_Statement& around,
 	  if (!second_nd)
 	    continue;
 	  const std::vector< Quad_Coord >& way_geometry = way_geometries.get_geometry(*second_nd->second);
-	  if (around.matches_bboxes(::way_geometry_bbox(way_geometry)) &&
+	  Prepared_BBox arc_bbox, radius_bbox;
+	  ::way_geometry_bboxes(way_geometry, around.get_radius(), arc_bbox, radius_bbox);
+	  if (around.matches_bboxes(arc_bbox, radius_bbox) &&
 	      around.is_inside(way_geometry))
 	  {
 	    local_into.push_back(*iit);
@@ -858,7 +939,7 @@ void add_coord(double lat, double lon, double radius,
   double west = lon - radius*(360.0/(40000.0*1000.0))/cos(scale_lat/90.0*acos(0));
   double east = lon + radius*(360.0/(40000.0*1000.0))/cos(scale_lat/90.0*acos(0));
 
-  Prepared_BBox bbox_point = ::lat_lon_bbox(south, west, north, east);
+  Prepared_BBox bbox_point = ::lat_lon_bbox(lat, lon);
   simple_lat_lons.push_back(std::make_pair(bbox_point, Prepared_Point(lat, lon)));
 
   auto uint_ranges = calc_ranges(south, north, west, east);
@@ -873,13 +954,14 @@ void add_coord(double lat, double lon, double radius,
 void add_node(Uint32_Index idx, const Node_Skeleton& node, double radius,
               std::map< Uint32_Index, std::vector< Point_Double > >& radius_lat_lons,
               std::vector< std::pair< Prepared_BBox, Prepared_Point > >& simple_lat_lons,
-              std::vector< Prepared_BBox >& node_bboxes
-              )
+              std::vector< Prepared_BBox >& node_bboxes,
+              std::vector< Prepared_BBox >& node_point_bboxes)
 {
   double lat = ::lat(idx.val(), node.ll_lower);
   double lon = ::lon(idx.val(), node.ll_lower);
   add_coord(lat, lon, radius, radius_lat_lons, simple_lat_lons);
   node_bboxes.push_back(::calc_distance_bbox(lat, lon, radius));
+  node_point_bboxes.push_back(::lat_lon_bbox(lat, lon));
 }
 
 
@@ -887,10 +969,12 @@ void add_way(const std::vector< Quad_Coord >& way_geometry, double radius,
              std::map< Uint32_Index, std::vector< Point_Double > >& radius_lat_lons,
              std::vector< std::pair< Prepared_BBox, Prepared_Point > >& simple_lat_lons,
              std::vector< std::pair< Prepared_BBox, Prepared_Segment > >& simple_segments,
-             std::vector< Prepared_BBox >& way_bboxes)
+             std::vector< Prepared_BBox >& way_bboxes,
+             std::vector< Prepared_BBox >& way_arc_bboxes)
 {
   // add nodes
   Prepared_BBox way_bbox;
+  Prepared_BBox way_arc_bbox;
 
   for (std::vector< Quad_Coord >::const_iterator nit = way_geometry.begin(); nit != way_geometry.end(); ++nit)
   {
@@ -899,8 +983,9 @@ void add_way(const std::vector< Quad_Coord >& way_geometry, double radius,
     add_coord(lat, lon, radius, radius_lat_lons, simple_lat_lons);
     Prepared_BBox node_bbox = ::calc_distance_bbox(lat, lon, radius);
     way_bbox.merge(node_bbox);
+    node_bbox = ::lat_lon_bbox(lat, lon);
+    way_arc_bbox.merge(node_bbox);
   }
-  way_bboxes.push_back(way_bbox);
 
   // add segments
 
@@ -916,21 +1001,29 @@ void add_way(const std::vector< Quad_Coord >& way_geometry, double radius,
     double second_lat(::lat(nit->ll_upper, nit->ll_lower));
     double second_lon(::lon(nit->ll_upper, nit->ll_lower));
 
-    simple_segments.push_back(std::make_pair(way_bbox, Prepared_Segment(first_lat, first_lon, second_lat, second_lon)));
+    Prepared_BBox bbox_segment = ::segment_bbox(first_lat, first_lon, second_lat, second_lon, radius);
+    simple_segments.push_back(std::make_pair(bbox_segment, Prepared_Segment(first_lat, first_lon, second_lat, second_lon)));
+    way_bbox.merge(bbox_segment);
+    bbox_segment = ::segment_bbox(first_lat, first_lon, second_lat, second_lon, 0);
+    way_arc_bbox.merge(bbox_segment);
 
     first_lat = second_lat;
     first_lon = second_lon;
   }
+  way_bboxes.push_back(way_bbox);
+  way_arc_bboxes.push_back(way_arc_bbox);
 }
 
 void add_way(const std::vector< Point_Double >& points, double radius,
              std::map< Uint32_Index, std::vector< Point_Double > >& radius_lat_lons,
              std::vector< std::pair< Prepared_BBox, Prepared_Point > >& simple_lat_lons,
              std::vector< std::pair< Prepared_BBox, Prepared_Segment > >& simple_segments,
-             std::vector< Prepared_BBox >& way_bboxes)
+             std::vector< Prepared_BBox >& way_bboxes,
+             std::vector< Prepared_BBox >& way_arc_bboxes)
 {
   // add nodes
   Prepared_BBox way_bbox;
+  Prepared_BBox way_arc_bbox;
 
   for (std::vector< Point_Double >::const_iterator nit = points.begin(); nit != points.end(); ++nit)
   {
@@ -939,8 +1032,9 @@ void add_way(const std::vector< Point_Double >& points, double radius,
     add_coord(lat, lon, radius, radius_lat_lons, simple_lat_lons);
     Prepared_BBox node_bbox = ::calc_distance_bbox(lat, lon, radius);
     way_bbox.merge(node_bbox);
+    node_bbox = ::lat_lon_bbox(lat, lon);
+    way_arc_bbox.merge(node_bbox);
   }
-  way_bboxes.push_back(way_bbox);
 
   // add segments
 
@@ -956,11 +1050,17 @@ void add_way(const std::vector< Point_Double >& points, double radius,
     double second_lat(nit->lat);
     double second_lon(nit->lon);
 
-    simple_segments.push_back(std::make_pair(way_bbox, Prepared_Segment(first_lat, first_lon, second_lat, second_lon)));
+    Prepared_BBox bbox_segment = ::segment_bbox(first_lat, first_lon, second_lat, second_lon, radius);
+    simple_segments.push_back(std::make_pair(bbox_segment, Prepared_Segment(first_lat, first_lon, second_lat, second_lon)));
+    way_bbox.merge(bbox_segment);
+    bbox_segment = ::segment_bbox(first_lat, first_lon, second_lat, second_lon, 0);
+    way_arc_bbox.merge(bbox_segment);
 
     first_lat = second_lat;
     first_lon = second_lon;
   }
+  way_bboxes.push_back(way_bbox);
+  way_arc_bboxes.push_back(way_arc_bbox);
 }
 
 
@@ -972,7 +1072,7 @@ void Around_Statement::add_nodes(const std::map< Uint32_Index, std::vector< Node
   {
     for (typename std::vector< Node_Skeleton >::const_iterator nit(iit->second.begin());
         nit != iit->second.end(); ++nit)
-      add_node(iit->first, *nit, radius, radius_lat_lons, simple_lat_lons, node_bboxes);
+      add_node(iit->first, *nit, radius, radius_lat_lons, simple_lat_lons, node_bboxes, node_point_bboxes);
   }
 }
 
@@ -987,7 +1087,7 @@ void Around_Statement::add_ways(const std::map< Uint31_Index, std::vector< Way_S
     for (typename std::vector< Way_Skeleton >::const_iterator iit = it->second.begin();
         iit != it->second.end(); ++iit)
       add_way(way_geometries.get_geometry(*iit), radius,
-          radius_lat_lons, simple_lat_lons, simple_segments, way_bboxes);
+          radius_lat_lons, simple_lat_lons, simple_segments, way_bboxes, way_arc_bboxes);
   }
 }
 
@@ -999,17 +1099,20 @@ void Around_Statement::calc_lat_lons(const Set& input, Statement& query, Resourc
 
   simple_segments.clear();
   node_bboxes.clear();
+  node_point_bboxes.clear();
   way_bboxes.clear();
+  way_arc_bboxes.clear();
 
   if (points.size() == 1)
   {
     add_coord(points[0].lat, points[0].lon, radius, radius_lat_lons, simple_lat_lons);
     node_bboxes.push_back(::calc_distance_bbox(points[0].lat, points[0].lon, radius));
+    node_point_bboxes.push_back(::lat_lon_bbox(points[0].lat, points[0].lon));
     return;
   }
   else if (points.size() > 1)
   {
-    add_way(points, radius, radius_lat_lons, simple_lat_lons, simple_segments, way_bboxes);
+    add_way(points, radius, radius_lat_lons, simple_lat_lons, simple_segments, way_bboxes, way_arc_bboxes);
     return;
   }
   Request_Context context(&query, rman);
@@ -1050,10 +1153,11 @@ bool Around_Statement::matches_bboxes(double lat, double lon) const
 }
 
 
-bool Around_Statement::matches_bboxes(const Prepared_BBox & bbox) const
+bool Around_Statement::matches_bboxes(const Prepared_BBox & arc_bbox, const Prepared_BBox & radius_bbox) const
 {
-  return bbox.intersects(node_bboxes) ||
-         bbox.intersects(way_bboxes);
+  return radius_bbox.intersects(node_point_bboxes) ||
+         radius_bbox.intersects(way_arc_bboxes) ||
+         arc_bbox.intersects(way_bboxes);
 }
 
 
@@ -1096,7 +1200,13 @@ bool Around_Statement::is_inside
     (double first_lat, double first_lon, double second_lat, double second_lon) const
 {
   Prepared_Segment segment(first_lat, first_lon, second_lat, second_lon);
-  Prepared_BBox bbox_segment = ::lat_lon_bbox(first_lat, first_lon, second_lat, second_lon);
+  Prepared_BBox bbox_ends;
+  bbox_ends.min_lat = std::min(first_lat, second_lat);
+  bbox_ends.max_lat = std::max(first_lat, second_lat);
+  bbox_ends.min_lon = std::min(first_lon, second_lon);
+  bbox_ends.max_lon = std::max(first_lon, second_lon);
+  double length = ::length_bound(first_lat, first_lon, second_lat, second_lon);
+  Prepared_BBox bbox_segment = ::expand_bbox(bbox_ends, sqrt(length*length + radius*radius));
 
   for (std::vector< std::pair< Prepared_BBox, Prepared_Point> >::const_iterator cit = simple_lat_lons.begin();
       cit != simple_lat_lons.end(); ++cit)
@@ -1112,10 +1222,14 @@ bool Around_Statement::is_inside
     }
   }
 
+  if (simple_segments.empty())
+    return false;
+
+  Prepared_BBox bbox_arc = ::expand_bbox(bbox_ends, length);
   for (std::vector< std::pair< Prepared_BBox, Prepared_Segment> >::const_iterator
       cit = simple_segments.begin(); cit != simple_segments.end(); ++cit)
   {
-    if (bbox_segment.intersects(cit->first) && intersect(cit->second, segment))
+    if (bbox_arc.intersects(cit->first) && intersect(cit->second, segment))
       return true;
   }
 

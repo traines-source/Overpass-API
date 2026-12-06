@@ -115,7 +115,7 @@ class Around_Statement : public Output_Statement
 		  const Way_Geometry_Store& way_geometries);
 
     bool matches_bboxes(double lat, double lon) const;
-    bool matches_bboxes(const Prepared_BBox&) const;
+    bool matches_bboxes(const Prepared_BBox& arc_bbox, const Prepared_BBox& radius_bbox) const;
 
     virtual std::string dump_xml(const std::string& indent) const
     {
@@ -160,7 +160,9 @@ class Around_Statement : public Output_Statement
     std::vector< std::pair< Prepared_BBox, Prepared_Segment > > simple_segments;
     std::vector< Query_Constraint* > constraints;
     std::vector< Prepared_BBox > node_bboxes;
+    std::vector< Prepared_BBox > node_point_bboxes;
     std::vector< Prepared_BBox > way_bboxes;
+    std::vector< Prepared_BBox > way_arc_bboxes;
 };
 
 #endif
