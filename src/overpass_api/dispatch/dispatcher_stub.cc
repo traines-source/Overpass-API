@@ -32,6 +32,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -67,24 +69,50 @@ std::string de_escape(const std::string& input)
 }
 
 
+namespace
+{
+  void terminate_on_cpu_limit(int signum)
+  {
+    // The soft CPU limit has been reached. Terminate like the hard limit would do.
+    std::_Exit(128 + signum);
+  }
+}
+
+
+// Limits the CPU time and the address space for the current request. Only the soft limits are set:
+// a process serving several requests (FastCGI) must be able to raise them again for the next request,
+// which is impossible for a hard limit. The limits never exceed the soft limits in place
+// when the process has been started.
 void set_limits(uint32 time, uint64 space)
 {
-  rlimit limit;
-
-  int result = getrlimit(RLIMIT_CPU, &limit);
-  if (result == 0 && time < limit.rlim_cur && time < limit.rlim_max)
+  static rlimit initial_cpu_limit = { RLIM_INFINITY, RLIM_INFINITY };
+  static rlimit initial_space_limit = { RLIM_INFINITY, RLIM_INFINITY };
+  static bool initial_limits_known = false;
+  if (!initial_limits_known)
   {
-    limit.rlim_cur = time;
-    limit.rlim_max = time;
-    result = setrlimit(RLIMIT_CPU, &limit);
+    getrlimit(RLIMIT_CPU, &initial_cpu_limit);
+    getrlimit(RLIMIT_AS, &initial_space_limit);
+    initial_limits_known = true;
   }
 
-  result = getrlimit(RLIMIT_AS, &limit);
-  if (result == 0 && space < limit.rlim_cur && space < limit.rlim_max)
+  // RLIMIT_CPU applies to the whole lifetime of the process, hence add the CPU time already used
+  rusage usage;
+  rlim_t cpu_used = 0;
+  if (getrusage(RUSAGE_SELF, &usage) == 0)
+    cpu_used = usage.ru_utime.tv_sec + usage.ru_stime.tv_sec;
+
+  rlimit limit;
+  if (getrlimit(RLIMIT_CPU, &limit) == 0)
   {
-    limit.rlim_cur = space;
-    limit.rlim_max = space;
-    result = setrlimit(RLIMIT_AS, &limit);
+    limit.rlim_cur = std::min< rlim_t >({ cpu_used + time, initial_cpu_limit.rlim_cur, limit.rlim_max });
+    signal(SIGXCPU, terminate_on_cpu_limit);
+    setrlimit(RLIMIT_CPU, &limit);
+  }
+
+  if (getrlimit(RLIMIT_AS, &limit) == 0)
+  {
+    limit.rlim_cur = std::min< rlim_t >({ space, initial_space_limit.rlim_cur, limit.rlim_max });
+    setrlimit(RLIMIT_AS, &limit);
   }
 }
 
