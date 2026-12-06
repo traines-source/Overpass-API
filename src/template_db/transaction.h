@@ -30,10 +30,23 @@
 class Transaction
 {
   public:
+    Transaction() : id_(++instance_counter()) {}
     virtual ~Transaction() {}
     virtual File_Blocks_Index_Base* data_index(const File_Properties*) = 0;
     virtual Random_File_Index* random_index(const File_Properties*) = 0;
     virtual std::string get_db_dir() const = 0;
+
+    // Unique for every transaction within the process. Allows to tag data derived from a transaction,
+    // e.g. caches that must not be reused by a later request in a process serving several requests.
+    uint64 id() const { return id_; }
+
+  private:
+    uint64 id_;
+    static uint64& instance_counter()
+    {
+      static uint64 counter = 0;
+      return counter;
+    }
 };
 
 

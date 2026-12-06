@@ -52,4 +52,7 @@ std::vector< Statement* >* get_statement_stack();
 
 int determine_area_level(Error_Output* error_output, int area_level);
 
+// Resets the global parser state before a further request is processed in the same process
+void initialize();
+
 #endif

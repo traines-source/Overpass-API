@@ -764,14 +764,19 @@ Timeless< Uint32_Index, Node_Skeleton > way_link_members(
 const std::map< uint32, std::string >& relation_member_roles(Transaction& transaction)
 {
   static std::map< uint32, std::string > roles;
+  static uint64 roles_transaction_id = 0;
 
-  if (roles.empty())
+  // Reload the roles for every transaction: A process can serve several requests (FastCGI),
+  // and the roles may have changed in between.
+  if (roles_transaction_id != transaction.id())
   {
+    roles.clear();
     Block_Backend< Uint32_Index, String_Object > roles_db
         (transaction.data_index(osm_base_settings().RELATION_ROLES));
     for (Block_Backend< Uint32_Index, String_Object >::Flat_Iterator
         it(roles_db.flat_begin()); !(it == roles_db.flat_end()); ++it)
       roles[it.index().val()] = it.object().val();
+    roles_transaction_id = transaction.id();
   }
 
   return roles;

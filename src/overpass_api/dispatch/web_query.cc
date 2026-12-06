@@ -16,6 +16,11 @@
  * along with Overpass_API.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#ifdef HAVE_CONFIG_H
+#include <config.h>
+#undef VERSION
+#endif
+
 #include "resource_manager.h"
 #include "scripting_core.h"
 #include "../frontend/web_output.h"
@@ -38,10 +43,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#ifdef HAVE_FASTCGI
+#include <fcgiapp.h>
+#include <fcgio.h>
+#include <malloc.h>
+#endif
 
 
 bool origin_is_blacklisted(const std::string& db_dir, const std::string& origin)
@@ -64,7 +77,12 @@ bool origin_is_blacklisted(const std::string& db_dir, const std::string& origin)
 }
 
 
-int main(int argc, char *argv[])
+// Processes one request. finished_processing is called as soon as the response is complete,
+// i.e. before the cleanup with the dispatcher.
+// Returns 0 if the process can serve further requests, otherwise an error has happened
+// that may have left the process in a bad state. Timeouts and exceeded memory limits of a query
+// are regular outcomes and are detected at defined points, so they are no reason to end the process.
+int handle_request(const std::function< void() >& finished_processing)
 {
   Parsed_Query global_settings;
   Web_Output error_output(Error_Output::ASSISTING);
@@ -151,6 +169,11 @@ int main(int argc, char *argv[])
         throw;
       }
 
+      // The response is complete. A FastCGI client needs not to wait
+      // until the destructor of the Dispatcher_Stub has finished with the dispatcher.
+      error_output.write_footer();
+      finished_processing();
+
     //TODO
 //       if (osm_script && osm_script->get_type() == "popup")
 //       {
@@ -195,6 +218,8 @@ int main(int argc, char *argv[])
       temp<<"open64: "<<e.error_number<<' '<<strerror(e.error_number)<<' '<<e.filename<<' '<<e.origin;
       if (!db_dir.empty())
         Logger(db_dir).annotated_log(temp.str());
+      error_output.runtime_error(temp.str());
+      return 1;
     }
     error_output.runtime_error(temp.str());
   }
@@ -216,12 +241,133 @@ int main(int argc, char *argv[])
     std::ostringstream temp;
     temp<<"Query run out of memory using about "<<limit.rlim_cur/(1024*1024)<<" MB of RAM.";
     error_output.runtime_error(temp.str());
+    return 2;
   }
   catch(std::exception& e)
   {
     error_output.runtime_error(std::string("Query failed with the exception: ") + e.what());
+    return 3;
   }
   catch(Exit_Error e) {}
 
+  return 0;
+}
+
+
+#ifdef HAVE_FASTCGI
+
+extern char** environ;
+
+namespace
+{
+  int positive_int_from_env(const char* name)
+  {
+    const char* value = getenv(name);
+    int result = value ? atoi(value) : 0;
+    return result > 0 ? result : 0;
+  }
+
+
+  // The environment of a request consists of the FastCGI parameters followed by the environment
+  // of the process. getenv() returns the first match, hence the parameters take precedence.
+  // This is how a CGI program sees the parameters e.g. under fcgiwrap.
+  std::vector< char* > request_environment(char** params, char** process_environment)
+  {
+    std::vector< char* > result;
+    for (char** it = params; it && *it; ++it)
+      result.push_back(*it);
+    for (char** it = process_environment; it && *it; ++it)
+      result.push_back(*it);
+    result.push_back(0);
+    return result;
+  }
+}
+
+
+// Serves requests as long as the process is in a sane state.
+// The environment variables OVERPASS_FCGI_MAX_REQUESTS and OVERPASS_FCGI_MAX_ELAPSED_TIME (in seconds)
+// limit the lifetime of the process. The FastCGI process manager is expected to restart the process.
+int fastcgi_main()
+{
+  const int max_requests = positive_int_from_env("OVERPASS_FCGI_MAX_REQUESTS");
+  const int max_elapsed_time = positive_int_from_env("OVERPASS_FCGI_MAX_ELAPSED_TIME");
+  const time_t start_time = time(0);
+  int request_counter = 0;
+
+  char** process_environment = environ;
+  std::streambuf* cin_streambuf = std::cin.rdbuf();
+  std::streambuf* cout_streambuf = std::cout.rdbuf();
+  std::streambuf* cerr_streambuf = std::cerr.rdbuf();
+
+  FCGX_Init();
+  FCGX_Request request;
+  FCGX_InitRequest(&request, 0, 0);
+
+  while (FCGX_Accept_r(&request) == 0)
+  {
+    std::unique_ptr< fcgi_streambuf > cin_fcgi(new fcgi_streambuf(request.in));
+    std::unique_ptr< fcgi_streambuf > cout_fcgi(new fcgi_streambuf(request.out));
+    std::unique_ptr< fcgi_streambuf > cerr_fcgi(new fcgi_streambuf(request.err));
+    std::cin.rdbuf(cin_fcgi.get());
+    std::cout.rdbuf(cout_fcgi.get());
+    std::cerr.rdbuf(cerr_fcgi.get());
+    std::cin.clear();
+    std::cout.clear();
+    std::cerr.clear();
+
+    std::vector< char* > env = request_environment(request.envp, process_environment);
+    environ = env.data();
+    initialize();
+
+    bool finished = false;
+    auto finish_request = [&]()
+    {
+      if (finished)
+        return;
+      finished = true;
+      std::cout.flush();
+      std::cerr.flush();
+      std::cin.rdbuf(cin_streambuf);
+      std::cout.rdbuf(cout_streambuf);
+      std::cerr.rdbuf(cerr_streambuf);
+      cin_fcgi.reset();
+      cout_fcgi.reset();
+      cerr_fcgi.reset();
+      FCGX_Finish_r(&request);
+    };
+
+    int ret = handle_request(finish_request);
+    finish_request();
+    environ = process_environment;
+
+    // The transaction catches SIGTERM to abort a request cleanly.
+    // Between requests the process shall terminate immediately on SIGTERM.
+    bool sigterm_received = (sigterm_status() != Signal_Status::absent);
+    signal(SIGTERM, SIG_DFL);
+
+    if (ret != 0 || sigterm_received
+        || (max_requests > 0 && ++request_counter >= max_requests)
+        || (max_elapsed_time > 0 && time(0) - start_time >= max_elapsed_time))
+      break;
+
+    // Return memory of the finished request to the operating system
+    malloc_trim(0);
+  }
+
+  return 0;
+}
+
+#endif
+
+
+int main(int argc, char *argv[])
+{
+#ifdef HAVE_FASTCGI
+  if (!FCGX_IsCGI())
+    return fastcgi_main();
+#endif
+
+  // A CGI process serves exactly one request
+  handle_request([]() {});
   return 0;
 }

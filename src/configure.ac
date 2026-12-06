@@ -73,6 +73,28 @@ fi
 
 AC_SUBST(COMPRESS_LIBS, ["$COMPRESS_LIBS"])
 
+AC_ARG_ENABLE([fastcgi],
+              AS_HELP_STRING([--enable-fastcgi],[enable FastCGI support for the interpreter]),,
+              [enable_fastcgi="no"])
+AS_IF([test x"$enable_fastcgi" != "xno"], [want_fastcgi="yes"], [want_fastcgi="no"])
+
+FASTCGI_LIBS=""
+if test "$want_fastcgi" != "no"; then
+  AC_LANG_PUSH([C++])
+  AC_CHECK_HEADER(fcgio.h, [
+    AC_CHECK_LIB(fcgi, FCGX_Accept_r, [
+      AC_DEFINE(HAVE_FASTCGI, 1, [Define if you have the FastCGI library])
+      FASTCGI_LIBS="-lfcgi++ -lfcgi"
+    ], [
+      AC_ERROR([Can't build with FastCGI support: libfcgi not found])
+    ])
+  ], [
+    AC_ERROR([Can't build with FastCGI support: fcgio.h not found])
+  ])
+  AC_LANG_POP([C++])
+fi
+AC_SUBST(FASTCGI_LIBS, ["$FASTCGI_LIBS"])
+
 #AC_CONFIG_FILES([Makefile test-bin/Makefile])
 AC_CONFIG_FILES([Makefile])
 AC_OUTPUT
